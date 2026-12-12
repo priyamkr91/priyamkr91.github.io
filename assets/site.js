@@ -62,24 +62,76 @@
     const signalTabs = Array.from(document.querySelectorAll('[data-signal-tab]'));
     const signalPanels = Array.from(document.querySelectorAll('[data-signal-panel]'));
 
-    const selectSignal = (tab, moveFocus = false) => {
-      signalTabs.forEach((candidate) => {
-        const selected = candidate === tab;
-        candidate.setAttribute('aria-selected', String(selected));
-        candidate.tabIndex = selected ? 0 : -1;
-        candidate.classList.toggle('is-active', selected);
-      });
-      signalPanels.forEach((panel) => {
-        panel.hidden = panel.dataset.signalPanel !== tab.dataset.signalTab;
-      });
-      if (moveFocus) tab.focus({ preventScroll: true });
-    };
-
     if (signalTabs.length && signalPanels.length) {
       const signalRoot = document.documentElement;
       const signalDelay = 5000;
       let signalTimer = null;
+      let signalAnimations = [];
+      let transitionVersion = 0;
       const canRotateSignal = () => !document.hidden && signalRoot.dataset.motion !== 'paused';
+      const selectedSignal = () => signalTabs.find((tab) => tab.getAttribute('aria-selected') === 'true') || signalTabs[0];
+      const panelFor = (tab) => signalPanels.find((panel) => panel.dataset.signalPanel === tab.dataset.signalTab);
+      const setPanelAccess = (panel, selected) => {
+        panel.inert = !selected;
+        if (selected) panel.removeAttribute('aria-hidden');
+        else panel.setAttribute('aria-hidden', 'true');
+      };
+      // Cancel stale transitions and keep exactly the current panel in the layout.
+      const settleSignal = () => {
+        transitionVersion += 1;
+        const active = panelFor(selectedSignal());
+        signalPanels.forEach((panel) => {
+          panel.hidden = panel !== active;
+          setPanelAccess(panel, panel === active);
+        });
+        const previousAnimations = signalAnimations;
+        signalAnimations = [];
+        previousAnimations.forEach((animation) => animation.cancel());
+      };
+      const selectSignal = (tab, moveFocus = false, animate = true) => {
+        const oldTab = selectedSignal();
+        const oldPanel = panelFor(oldTab);
+        const newPanel = panelFor(tab);
+        if (!newPanel) return;
+        settleSignal();
+        signalTabs.forEach((candidate) => {
+          const selected = candidate === tab;
+          candidate.setAttribute('aria-selected', String(selected));
+          candidate.tabIndex = selected ? 0 : -1;
+          candidate.classList.toggle('is-active', selected);
+        });
+        if (moveFocus || (oldPanel !== newPanel && oldPanel && oldPanel.contains(document.activeElement))) {
+          tab.focus({ preventScroll: true });
+        }
+        signalPanels.forEach((panel) => {
+          panel.hidden = panel !== newPanel;
+          setPanelAccess(panel, panel === newPanel);
+        });
+        if (!animate || !canRotateSignal() || !oldPanel || oldPanel === newPanel ||
+            typeof newPanel.animate !== 'function' || typeof oldPanel.animate !== 'function') return;
+
+        // Both panels share one grid cell. The outgoing panel is visible only
+        // during the transition and is excluded from keyboard and screen-reader access.
+        const version = transitionVersion;
+        oldPanel.hidden = false;
+        try {
+          signalAnimations.push(oldPanel.animate([
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            { opacity: 0, transform: 'translate3d(-24px, -7px, 0)' }
+          ], { duration: 240, easing: 'cubic-bezier(.4, 0, .65, 1)', fill: 'both' }));
+          signalAnimations.push(newPanel.animate([
+            { opacity: 0, transform: 'translate3d(28px, 10px, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+          ], { delay: 100, duration: 420, easing: 'cubic-bezier(.16, 1, .3, 1)', fill: 'both' }));
+          Promise.all(signalAnimations.map((animation) => animation.finished)).then(() => {
+            if (version === transitionVersion) settleSignal();
+          }).catch(() => {
+            if (version === transitionVersion) settleSignal();
+          });
+        } catch (_) {
+          settleSignal();
+        }
+      };
       const stopSignalRotation = () => {
         if (signalTimer !== null) window.clearTimeout(signalTimer);
         signalTimer = null;
@@ -93,11 +145,15 @@
           // Do not hide content while a keyboard user is focused inside a panel.
           if (!signalPanels.some((panel) => panel.contains(document.activeElement)) &&
               !signalTabs.some((tab) => tab === document.activeElement && tab.matches(':focus-visible'))) {
-            const current = signalTabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+            const current = signalTabs.indexOf(selectedSignal());
             selectSignal(signalTabs[(current + 1) % signalTabs.length]);
           }
           restartSignalRotation();
         }, signalDelay);
+      };
+      const onSignalEnvironmentChange = () => {
+        if (!canRotateSignal()) settleSignal();
+        restartSignalRotation();
       };
       signalTabs.forEach((tab, index) => {
         tab.addEventListener('click', () => {
@@ -116,9 +172,9 @@
           restartSignalRotation();
         });
       });
-      selectSignal(signalTabs.find((tab) => tab.getAttribute('aria-selected') === 'true') || signalTabs[0]);
-      document.addEventListener('visibilitychange', restartSignalRotation);
-      new MutationObserver(restartSignalRotation).observe(signalRoot, {
+      selectSignal(selectedSignal(), false, false);
+      document.addEventListener('visibilitychange', onSignalEnvironmentChange);
+      new MutationObserver(onSignalEnvironmentChange).observe(signalRoot, {
         attributes: true, attributeFilter: ['data-motion']
       });
       restartSignalRotation();

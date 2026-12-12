@@ -600,3 +600,41 @@ html[data-motion="paused"] .focus-word, html.motion-paused:not([data-motion="run
   .approach-section, .expertise-section { background: #fff!important; color: #000!important; }
   .approach-section *, .expertise-section * { color: #000!important; }
 }
+
+/* Testing Lens: overlapping panels preserve the card's size during transitions. */
+.signal-panel-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.signal-panel-stack > .signal-panel {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.signal-panel-stack > .signal-panel[aria-hidden="true"] {
+  pointer-events: none;
+}
+.signal-tabs button::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--signal-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 360ms cubic-bezier(.16, 1, .3, 1);
+}
+.signal-tabs button[aria-selected="true"]::after {
+  transform: scaleX(1);
+}
+.signal-tabs button {
+  transition: color 280ms ease;
+}
+html[data-motion="paused"] .signal-tabs button,
+html[data-motion="paused"] .signal-tabs button::after {
+  transition: none !important;
+}
