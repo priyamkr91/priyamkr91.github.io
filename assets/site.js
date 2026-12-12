@@ -76,8 +76,34 @@
     };
 
     if (signalTabs.length && signalPanels.length) {
+      const signalRoot = document.documentElement;
+      const signalDelay = 5000;
+      let signalTimer = null;
+      const canRotateSignal = () => !document.hidden && signalRoot.dataset.motion !== 'paused';
+      const stopSignalRotation = () => {
+        if (signalTimer !== null) window.clearTimeout(signalTimer);
+        signalTimer = null;
+      };
+      const restartSignalRotation = () => {
+        stopSignalRotation();
+        if (signalTabs.length < 2 || !canRotateSignal()) return;
+        signalTimer = window.setTimeout(() => {
+          signalTimer = null;
+          if (!canRotateSignal()) return;
+          // Do not hide content while a keyboard user is focused inside a panel.
+          if (!signalPanels.some((panel) => panel.contains(document.activeElement)) &&
+              !signalTabs.some((tab) => tab === document.activeElement && tab.matches(':focus-visible'))) {
+            const current = signalTabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+            selectSignal(signalTabs[(current + 1) % signalTabs.length]);
+          }
+          restartSignalRotation();
+        }, signalDelay);
+      };
       signalTabs.forEach((tab, index) => {
-        tab.addEventListener('click', () => selectSignal(tab));
+        tab.addEventListener('click', () => {
+          selectSignal(tab);
+          restartSignalRotation();
+        });
         tab.addEventListener('keydown', (event) => {
           let nextIndex;
           if (event.key === 'ArrowRight') nextIndex = (index + 1) % signalTabs.length;
@@ -87,9 +113,15 @@
           else return;
           event.preventDefault();
           selectSignal(signalTabs[nextIndex], true);
+          restartSignalRotation();
         });
       });
       selectSignal(signalTabs.find((tab) => tab.getAttribute('aria-selected') === 'true') || signalTabs[0]);
+      document.addEventListener('visibilitychange', restartSignalRotation);
+      new MutationObserver(restartSignalRotation).observe(signalRoot, {
+        attributes: true, attributeFilter: ['data-motion']
+      });
+      restartSignalRotation();
     }
 
     const filterButtons = Array.from(document.querySelectorAll('[data-filter]'));
