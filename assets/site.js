@@ -30,6 +30,7 @@
     const setMenu = (expanded, restoreFocus = false) => {
       if (!menuButton || !navigation) return;
       menuButton.setAttribute('aria-expanded', String(expanded));
+      menuButton.setAttribute('aria-label', expanded ? 'Close navigation' : 'Open navigation');
       document.body.classList.toggle('menu-open', expanded);
       if (restoreFocus) menuButton.focus({ preventScroll: true });
     };
@@ -109,7 +110,7 @@
         button.classList.toggle('is-active', selected);
       });
       if (workCount) {
-        workCount.textContent = `${visible} ${visible === 1 ? 'case study' : 'case studies'}`;
+        workCount.textContent = `${visible} ${visible === 1 ? 'practice area' : 'practice areas'}`;
       }
     };
 
@@ -141,7 +142,7 @@
           dialog.setAttribute('aria-labelledby', heading.id);
         } else {
           dialog.removeAttribute('aria-labelledby');
-          dialog.setAttribute('aria-label', 'Case study');
+          dialog.setAttribute('aria-label', 'Expertise details');
         }
 
         try {
