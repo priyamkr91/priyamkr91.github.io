@@ -208,6 +208,8 @@ html[data-motion="running"] .hero::after { animation: grid-drift 18s linear infi
 
 /* The interactive signal board keeps its own dark contrast in both themes. */
 .signal-board { color: var(--signal-ink); border: 1px solid var(--signal-line); background: radial-gradient(circle at var(--pointer-x, 60%) var(--pointer-y, 20%), rgba(210,243,107,.055), transparent 210px), var(--signal-bg); box-shadow: 0 24px 70px -30px var(--card-shadow); transition: transform .3s ease, border-color .3s ease, box-shadow .3s ease; }
+.signal-board { isolation: isolate; transform: translateZ(0); }
+.signal-board > * { position: relative; z-index: 1; }
 .signal-board::before { border-color: var(--signal-line); }
 .signal-board::after { content: ''; position: absolute; top: -90px; left: 0; right: 0; height: 80px; border-bottom: 1px solid rgba(210,243,107,.22); background: linear-gradient(180deg, transparent, rgba(210,243,107,.14), transparent); opacity: 0; pointer-events: none; }
 .signal-board.is-scanning::after { animation: board-scan 2.4s ease-in-out infinite; }
