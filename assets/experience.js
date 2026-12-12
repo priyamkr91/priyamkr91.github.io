@@ -16,7 +16,6 @@
     const themeButtons = Array.from(document.querySelectorAll('[data-theme-toggle]'));
     const motionButtons = Array.from(document.querySelectorAll('[data-motion-toggle]'));
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
 
     const readPreference = (key) => {
       try { return window.localStorage.getItem(key); } catch (_) { return null; }
@@ -64,9 +63,9 @@
 
     const validMotionPreference = (value) => value === 'paused' || value === 'running' ? value : null;
     let explicitMotion = validMotionPreference(readPreference(motionKey));
-    let motionAllowed = !reducedMotion.matches && explicitMotion !== 'paused';
+    const resolveMotion = () => explicitMotion === 'running' || (explicitMotion !== 'paused' && !reducedMotion.matches);
+    let motionAllowed = resolveMotion();
     const canAnimate = () => motionAllowed && !document.hidden;
-    const dialogIsOpen = () => document.body.classList.contains('dialog-open') || Boolean(document.querySelector('dialog[open]'));
 
     // Scroll feedback is event-driven and remains useful with animation paused.
     const progressBars = Array.from(document.querySelectorAll('[data-reading-progress]'));
@@ -94,98 +93,290 @@
       scheduleProgress();
     }
 
-    const cursor = document.querySelector('.qa-cursor');
-    const cursorLabel = cursor ? cursor.querySelector('[data-cursor-label]') : null;
+    // Actual pointer events, rather than the primary pointer's media query,
+    // also support a mouse connected to a touch-first laptop.
+    const isMouseInput = (event) => event.pointerType === 'mouse' || event.pointerType === 'pen' ||
+      (!('PointerEvent' in window) && event.type.startsWith('mouse'));
+    const controlSelector = 'button, a[href], summary, [role="button"], input[type="button"], input[type="submit"]';
+    const pointerLayer = document.createElement('div');
+    pointerLayer.className = 'pointer-effects';
+    pointerLayer.setAttribute('aria-hidden', 'true');
+    pointerLayer.dataset.pointerActive = 'false';
+    Object.assign(pointerLayer.style, {
+      position: 'fixed', inset: '0', width: '100vw', height: '100vh',
+      overflow: 'hidden', pointerEvents: 'none', zIndex: '2147483647'
+    });
+    document.body.append(pointerLayer);
+
+    let cursor = document.querySelector('.qa-cursor');
+    if (!cursor) {
+      cursor = document.createElement('div');
+      cursor.className = 'qa-cursor';
+      cursor.setAttribute('aria-hidden', 'true');
+    }
+    const addCursorPart = (className, selector) => {
+      let part = cursor.querySelector(selector);
+      if (!part) {
+        part = document.createElement('span');
+        part.className = className;
+        cursor.append(part);
+      }
+      return part;
+    };
+    addCursorPart('cursor-crosshair', '.cursor-crosshair');
+    addCursorPart('cursor-core cursor-dot', '.cursor-dot');
+    addCursorPart('cursor-radar-ring', '.cursor-radar-ring');
+    addCursorPart('cursor-ripple', '.cursor-ripple');
+    let cursorLabel = cursor.querySelector('[data-cursor-label]');
+    if (!cursorLabel) {
+      cursorLabel = document.createElement('span');
+      cursorLabel.dataset.cursorLabel = '';
+      cursor.append(cursorLabel);
+    }
+    cursor.style.pointerEvents = 'none';
+    const trails = Array.from({ length: 9 }, (_, index) => {
+      const element = document.createElement('span');
+      element.className = 'cursor-trail qa-cursor-trail';
+      element.style.pointerEvents = 'none';
+      element.style.opacity = '0';
+      element.style.setProperty('--trail-scale', String(1 - index * 0.075));
+      pointerLayer.append(element);
+      return { element, x: 0, y: 0, scale: 1 - index * 0.075 };
+    });
+    pointerLayer.append(cursor);
+
+    const syncPointerLayer = () => {
+      const dialogs = Array.from(document.querySelectorAll('dialog[open]'));
+      const parent = dialogs[dialogs.length - 1] || document.body;
+      if (pointerLayer.parentElement !== parent) parent.append(pointerLayer);
+    };
+    if ('MutationObserver' in window) {
+      const dialogObserver = new MutationObserver(syncPointerLayer);
+      dialogObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+      document.querySelectorAll('dialog').forEach((element) => {
+        dialogObserver.observe(element, { attributes: true, attributeFilter: ['open'] });
+      });
+    }
+    document.addEventListener('toggle', syncPointerLayer, true);
+    document.addEventListener('close', syncPointerLayer, true);
+
     let cursorFrame = 0;
     let cursorVisible = false;
+    let pointerPresent = false;
     let currentX = 0;
     let currentY = 0;
     let targetX = 0;
     let targetY = 0;
-    const cursorAllowed = () => Boolean(cursor) && canAnimate() && finePointer.matches && !dialogIsOpen();
+    let lastPointerMove = 0;
+    let lastMouseSample = null;
+    let cursorClickTimer = 0;
+    let hoveredControl = null;
+    const clickedControls = new Map();
+    const activeBursts = new Map();
+    const clearHover = () => {
+      if (!hoveredControl) return;
+      hoveredControl.classList.remove('is-hovered');
+      hoveredControl.style.removeProperty('--hover-x');
+      hoveredControl.style.removeProperty('--hover-y');
+      hoveredControl = null;
+    };
+    const removeBurst = (burst) => {
+      window.clearTimeout(activeBursts.get(burst));
+      activeBursts.delete(burst);
+      burst.remove();
+    };
+    const clearBursts = () => {
+      Array.from(activeBursts.keys()).forEach(removeBurst);
+      clickedControls.forEach((timer, control) => {
+        window.clearTimeout(timer);
+        control.classList.remove('is-clicked');
+      });
+      clickedControls.clear();
+      window.clearTimeout(cursorClickTimer);
+      cursor.classList.remove('is-clicked');
+    };
     const hideCursor = () => {
       if (cursorFrame) window.cancelAnimationFrame(cursorFrame);
       cursorFrame = 0;
       cursorVisible = false;
-      if (cursor) cursor.classList.remove('is-visible', 'is-action', 'is-pressed');
+      pointerPresent = false;
+      pointerLayer.dataset.pointerActive = 'false';
+      pointerLayer.classList.remove('is-mouse-active');
+      cursor.classList.remove('is-visible', 'is-moving', 'is-action', 'is-pressed');
+      trails.forEach(({ element }) => {
+        element.style.opacity = '0';
+        element.classList.remove('is-visible');
+      });
+      clearHover();
     };
     const positionCursor = () => {
-      if (cursor) cursor.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0)`;
+      cursor.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0)`;
     };
-    const followPointer = () => {
+    const followPointer = (time) => {
       cursorFrame = 0;
-      if (!cursorAllowed() || !cursorVisible) {
+      if (!canAnimate() || !cursorVisible || !pointerPresent) {
         hideCursor();
         return;
       }
+      const elapsed = Math.max(0, time - lastPointerMove);
       const differenceX = targetX - currentX;
       const differenceY = targetY - currentY;
-      if (Math.abs(differenceX) + Math.abs(differenceY) < 0.15) {
+      currentX += differenceX * 0.42;
+      currentY += differenceY * 0.42;
+      positionCursor();
+      cursor.classList.toggle('is-moving', elapsed < 350);
+      const fade = Math.max(0, Math.min(1, 1 - (elapsed - 110) / 510));
+      let previousX = currentX;
+      let previousY = currentY;
+      trails.forEach((trail, index) => {
+        trail.x += (previousX - trail.x) * 0.29;
+        trail.y += (previousY - trail.y) * 0.29;
+        trail.element.style.transform = `translate3d(${trail.x.toFixed(2)}px, ${trail.y.toFixed(2)}px, 0) scale(${trail.scale})`;
+        trail.element.style.opacity = String(fade * (0.82 - index * 0.063));
+        trail.element.classList.toggle('is-visible', fade > 0);
+        previousX = trail.x;
+        previousY = trail.y;
+      });
+      if (elapsed < 650 || Math.abs(differenceX) + Math.abs(differenceY) > 0.15) {
+        cursorFrame = window.requestAnimationFrame(followPointer);
+      } else {
         currentX = targetX;
         currentY = targetY;
         positionCursor();
+        cursor.classList.remove('is-moving');
+      }
+    };
+    const updateHover = (target, x, y) => {
+      const control = target ? target.closest(controlSelector) : null;
+      if (control !== hoveredControl) {
+        clearHover();
+        hoveredControl = control;
+        if (control) control.classList.add('is-hovered');
+      }
+      if (control) {
+        const bounds = control.getBoundingClientRect();
+        control.style.setProperty('--hover-x', `${(x - bounds.left).toFixed(1)}px`);
+        control.style.setProperty('--hover-y', `${(y - bounds.top).toFixed(1)}px`);
+      }
+      return control;
+    };
+    const movePointer = (event) => {
+      if (!isMouseInput(event)) {
+        if (event.pointerType === 'touch') {
+          root.classList.remove('has-mouse-pointer');
+          lastMouseSample = null;
+        }
+        hideCursor();
         return;
       }
-      currentX += differenceX * 0.3;
-      currentY += differenceY * 0.3;
-      positionCursor();
-      cursorFrame = window.requestAnimationFrame(followPointer);
-    };
-
-    if (cursor) {
-      document.addEventListener('pointermove', (event) => {
-        if (event.pointerType === 'touch' || !cursorAllowed()) {
-          hideCursor();
-          return;
-        }
-        targetX = event.clientX;
-        targetY = event.clientY;
-        if (!cursorVisible) {
-          currentX = targetX;
-          currentY = targetY;
-          positionCursor();
-          cursorVisible = true;
-          cursor.classList.add('is-visible');
-        }
-        const target = event.target instanceof Element ? event.target : null;
-        let label = 'INSPECT';
-        let action = false;
-        if (target && target.closest('[data-theme-toggle]')) {
-          label = 'THEME';
-          action = true;
-        } else if (target && target.closest('a[data-case]')) {
-          label = 'EXPLORE';
-          action = true;
-        } else if (target && target.closest('button, a, summary, [role="button"], input, select, textarea')) {
-          label = 'ACTIVATE';
-          action = true;
-        } else if (target && target.closest('.case-card')) {
-          label = 'INSPECT';
-        }
-        if (cursorLabel && cursorLabel.textContent !== label) cursorLabel.textContent = label;
-        cursor.classList.toggle('is-action', action);
-        if (!cursorFrame) cursorFrame = window.requestAnimationFrame(followPointer);
-      }, { passive: true });
-      document.addEventListener('pointerdown', (event) => {
-        if (event.pointerType !== 'touch' && cursorVisible && cursorAllowed()) cursor.classList.add('is-pressed');
-      }, { passive: true });
-      document.addEventListener('pointerup', () => cursor.classList.remove('is-pressed'), { passive: true });
-      document.addEventListener('pointercancel', hideCursor, { passive: true });
-      document.documentElement.addEventListener('pointerleave', hideCursor, { passive: true });
-      window.addEventListener('blur', hideCursor);
-      document.addEventListener('mouseout', (event) => {
-        if (!event.relatedTarget) hideCursor();
-      }, { passive: true });
-      if ('MutationObserver' in window) {
-        const dialogObserver = new MutationObserver(() => {
-          if (dialogIsOpen()) hideCursor();
-        });
-        dialogObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-        document.querySelectorAll('dialog').forEach((element) => {
-          dialogObserver.observe(element, { attributes: true, attributeFilter: ['open'] });
-        });
+      root.classList.add('has-mouse-pointer');
+      lastMouseSample = {
+        pointerType: event.pointerType || 'mouse',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        target: event.target
+      };
+      if (!canAnimate()) {
+        hideCursor();
+        return;
       }
-    }
+      syncPointerLayer();
+      targetX = event.clientX;
+      targetY = event.clientY;
+      lastPointerMove = window.performance.now();
+      pointerPresent = true;
+      if (!cursorVisible) {
+        currentX = targetX;
+        currentY = targetY;
+        trails.forEach((trail) => { trail.x = targetX; trail.y = targetY; });
+        positionCursor();
+        cursorVisible = true;
+        pointerLayer.dataset.pointerActive = 'true';
+        pointerLayer.classList.add('is-mouse-active');
+        cursor.classList.add('is-visible');
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      const control = updateHover(target, targetX, targetY);
+      let label = 'INSPECT';
+      if (target && target.closest('[data-theme-toggle]')) label = 'THEME';
+      else if (target && target.closest('[data-motion-toggle]')) label = 'MOTION';
+      else if (target && target.closest('a[data-case]')) label = 'EXPLORE';
+      else if (control) label = 'ACTIVATE';
+      if (cursorLabel.textContent !== label) cursorLabel.textContent = label;
+      cursor.classList.toggle('is-action', Boolean(control));
+      cursor.classList.add('is-moving');
+      if (!cursorFrame) cursorFrame = window.requestAnimationFrame(followPointer);
+    };
+    const flashControl = (control) => {
+      if (!control || control.disabled || control.getAttribute('aria-disabled') === 'true') return;
+      window.clearTimeout(clickedControls.get(control));
+      control.classList.remove('is-clicked');
+      void control.offsetWidth;
+      control.classList.add('is-clicked');
+      clickedControls.set(control, window.setTimeout(() => {
+        control.classList.remove('is-clicked');
+        clickedControls.delete(control);
+      }, 550));
+    };
+    const burstAt = (x, y) => {
+      if (!canAnimate()) return;
+      syncPointerLayer();
+      while (activeBursts.size >= 5) removeBurst(activeBursts.keys().next().value);
+      const burst = document.createElement('span');
+      burst.className = 'pointer-click';
+      burst.style.left = `${x}px`;
+      burst.style.top = `${y}px`;
+      burst.style.pointerEvents = 'none';
+      for (let index = 0; index < 6; index += 1) {
+        const spark = document.createElement('i');
+        spark.className = 'click-spark';
+        spark.style.setProperty('--spark-angle', `${index * 60}deg`);
+        burst.append(spark);
+      }
+      pointerLayer.append(burst);
+      activeBursts.set(burst, window.setTimeout(() => removeBurst(burst), 700));
+      if (cursorVisible) {
+        window.clearTimeout(cursorClickTimer);
+        cursor.classList.remove('is-clicked');
+        void cursor.offsetWidth;
+        cursor.classList.add('is-clicked');
+        cursorClickTimer = window.setTimeout(() => cursor.classList.remove('is-clicked'), 550);
+      }
+    };
+    const pressPointer = (event) => {
+      if (isMouseInput(event)) movePointer(event);
+      else hideCursor();
+      if (!canAnimate()) return;
+      if (cursorVisible) cursor.classList.add('is-pressed');
+      const control = event.target instanceof Element ? event.target.closest(controlSelector) : null;
+      flashControl(control);
+      burstAt(event.clientX, event.clientY);
+    };
+    const moveEvent = 'PointerEvent' in window ? 'pointermove' : 'mousemove';
+    const downEvent = 'PointerEvent' in window ? 'pointerdown' : 'mousedown';
+    const upEvent = 'PointerEvent' in window ? 'pointerup' : 'mouseup';
+    document.addEventListener(moveEvent, movePointer, { passive: true, capture: true });
+    document.addEventListener(downEvent, pressPointer, { passive: true, capture: true });
+    document.addEventListener(upEvent, () => cursor.classList.remove('is-pressed'), { passive: true });
+    document.addEventListener('click', (event) => {
+      if (event.detail !== 0 || !canAnimate() || !(event.target instanceof Element)) return;
+      const control = event.target.closest(controlSelector);
+      if (!control) return;
+      const bounds = control.getBoundingClientRect();
+      flashControl(control);
+      burstAt(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+    });
+    const leavePage = () => {
+      lastMouseSample = null;
+      hideCursor();
+      clearBursts();
+    };
+    document.addEventListener('pointercancel', leavePage, { passive: true });
+    document.documentElement.addEventListener('pointerleave', leavePage, { passive: true });
+    window.addEventListener('blur', leavePage);
+    document.addEventListener('mouseout', (event) => {
+      if (!event.relatedTarget) leavePage();
+    }, { passive: true });
 
     const interactiveSurfaces = Array.from(document.querySelectorAll('.case-card, .signal-board, .expertise-grid article'));
     const resetSurface = (surface) => {
@@ -196,7 +387,7 @@
       surface.classList.remove('is-scanning');
     };
     const resetSurfaces = () => interactiveSurfaces.forEach(resetSurface);
-    const surfaceAllowed = (event) => event.pointerType !== 'touch' && canAnimate() && finePointer.matches && !dialogIsOpen();
+    const surfaceAllowed = (event) => isMouseInput(event) && canAnimate();
     interactiveSurfaces.forEach((surface) => {
       surface.addEventListener('pointerenter', (event) => {
         if (surfaceAllowed(event) && surface.classList.contains('signal-board')) surface.classList.add('is-scanning');
@@ -209,12 +400,12 @@
         const bounds = surface.getBoundingClientRect();
         const x = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
         const y = Math.max(0, Math.min(bounds.height, event.clientY - bounds.top));
-        const tiltX = bounds.height ? -((y / bounds.height) - 0.5) * 2.4 : 0;
-        const tiltY = bounds.width ? ((x / bounds.width) - 0.5) * 2.4 : 0;
+        const tiltX = bounds.height ? -((y / bounds.height) - 0.5) * 6.8 : 0;
+        const tiltY = bounds.width ? ((x / bounds.width) - 0.5) * 6.8 : 0;
         surface.style.setProperty('--pointer-x', `${x.toFixed(1)}px`);
         surface.style.setProperty('--pointer-y', `${y.toFixed(1)}px`);
-        surface.style.setProperty('--tilt-x', `${Math.max(-1.2, Math.min(1.2, tiltX)).toFixed(2)}deg`);
-        surface.style.setProperty('--tilt-y', `${Math.max(-1.2, Math.min(1.2, tiltY)).toFixed(2)}deg`);
+        surface.style.setProperty('--tilt-x', `${Math.max(-3.4, Math.min(3.4, tiltX)).toFixed(2)}deg`);
+        surface.style.setProperty('--tilt-y', `${Math.max(-3.4, Math.min(3.4, tiltY)).toFixed(2)}deg`);
         if (surface.classList.contains('signal-board')) surface.classList.add('is-scanning');
       }, { passive: true });
       surface.addEventListener('pointerleave', () => resetSurface(surface), { passive: true });
@@ -244,7 +435,7 @@
         revealItems.forEach((element) => {
           if (element.classList.contains('is-revealed')) return;
           if (element.getBoundingClientRect().top < window.innerHeight) {
-            element.classList.add('is-revealed');
+            element.classList.add('reveal-ready', 'is-revealed');
           } else {
             element.classList.add('reveal-ready');
             revealObserver.observe(element);
@@ -308,47 +499,44 @@
     }
 
     const applyMotion = () => {
-      motionAllowed = !reducedMotion.matches && explicitMotion !== 'paused';
+      motionAllowed = resolveMotion();
       root.dataset.motion = motionAllowed ? 'running' : 'paused';
       root.classList.toggle('motion-paused', !motionAllowed);
       motionButtons.forEach((button) => {
         const label = button.querySelector('[data-motion-label]');
         const action = motionAllowed ? 'Pause motion' : 'Resume motion';
-        if (label) label.textContent = action;
+        if (label) label.textContent = label.hasAttribute('data-motion-short') ? (motionAllowed ? 'Motion on' : 'Motion off') : action;
         button.setAttribute('aria-pressed', String(!motionAllowed));
-        button.disabled = reducedMotion.matches;
-        const description = reducedMotion.matches ? 'Motion is reduced by your device preference' : action;
+        button.disabled = false;
+        const description = !motionAllowed && reducedMotion.matches && explicitMotion === null ? 'Resume motion (currently reduced by your device preference)' : action;
         button.setAttribute('aria-label', description);
         button.title = description;
       });
       if (!canAnimate()) {
         hideCursor();
+        clearBursts();
         resetSurfaces();
         stopWords();
         revealEverything();
       } else {
         prepareReveals();
         startWords();
+        if (lastMouseSample) movePointer(lastMouseSample);
       }
     };
     motionButtons.forEach((button) => {
       button.addEventListener('click', () => {
-        if (reducedMotion.matches) return;
         explicitMotion = motionAllowed ? 'paused' : 'running';
         savePreference(motionKey, explicitMotion);
         applyMotion();
       });
     });
     listenToMedia(reducedMotion, applyMotion);
-    listenToMedia(finePointer, () => {
-      if (!finePointer.matches) {
-        hideCursor();
-        resetSurfaces();
-      }
-    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        lastMouseSample = null;
         hideCursor();
+        clearBursts();
         resetSurfaces();
         stopWords();
       } else {
