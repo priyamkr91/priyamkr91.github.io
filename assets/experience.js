@@ -15,17 +15,12 @@
     const motionKey = 'pk-portfolio-motion';
     const themeButtons = Array.from(document.querySelectorAll('[data-theme-toggle]'));
     const motionButtons = Array.from(document.querySelectorAll('[data-motion-toggle]'));
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     const readPreference = (key) => {
       try { return window.localStorage.getItem(key); } catch (_) { return null; }
     };
     const savePreference = (key, value) => {
       try { window.localStorage.setItem(key, value); } catch (_) { /* The controls still work without storage. */ }
-    };
-    const listenToMedia = (query, callback) => {
-      if (typeof query.addEventListener === 'function') query.addEventListener('change', callback);
-      else if (typeof query.addListener === 'function') query.addListener(callback);
     };
     const setMeta = (name, content) => {
       let tag = document.querySelector(`meta[name="${name}"]`);
@@ -63,7 +58,7 @@
 
     const validMotionPreference = (value) => value === 'paused' || value === 'running' ? value : null;
     let explicitMotion = validMotionPreference(readPreference(motionKey));
-    const resolveMotion = () => explicitMotion === 'running' || (explicitMotion !== 'paused' && !reducedMotion.matches);
+    const resolveMotion = () => explicitMotion !== 'paused';
     let motionAllowed = resolveMotion();
     const canAnimate = () => motionAllowed && !document.hidden;
 
@@ -123,7 +118,7 @@
       }
       return part;
     };
-    addCursorPart('cursor-crosshair', '.cursor-crosshair');
+    const cursorCrosshair = addCursorPart('cursor-crosshair', '.cursor-crosshair');
     addCursorPart('cursor-core cursor-dot', '.cursor-dot');
     addCursorPart('cursor-radar-ring', '.cursor-radar-ring');
     addCursorPart('cursor-ripple', '.cursor-ripple');
@@ -196,6 +191,7 @@
       cursor.classList.remove('is-clicked');
     };
     const hideCursor = () => {
+      root.classList.remove('custom-cursor-active');
       if (cursorFrame) window.cancelAnimationFrame(cursorFrame);
       cursorFrame = 0;
       cursorVisible = false;
@@ -210,7 +206,21 @@
       clearHover();
     };
     const positionCursor = () => {
-      cursor.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0)`;
+      try {
+        cursor.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0)`;
+        const style = window.getComputedStyle(cursor);
+        const layerStyle = window.getComputedStyle(pointerLayer);
+        const bounds = cursorCrosshair.getBoundingClientRect();
+        const visible = canAnimate() && cursorVisible && pointerPresent &&
+          cursor.isConnected && pointerLayer.isConnected &&
+          Number.isFinite(currentX) && Number.isFinite(currentY) &&
+          style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0.01 &&
+          layerStyle.display !== 'none' && layerStyle.visibility !== 'hidden' && Number(layerStyle.opacity) > 0 &&
+          bounds.width > 0 && bounds.height > 0;
+        root.classList.toggle('custom-cursor-active', visible);
+      } catch (_) {
+        hideCursor();
+      }
     };
     const followPointer = (time) => {
       cursorFrame = 0;
@@ -374,6 +384,10 @@
     document.addEventListener('pointercancel', leavePage, { passive: true });
     document.documentElement.addEventListener('pointerleave', leavePage, { passive: true });
     window.addEventListener('blur', leavePage);
+    window.addEventListener('pagehide', leavePage);
+    window.addEventListener('beforeprint', leavePage);
+    window.addEventListener('error', hideCursor);
+    window.addEventListener('unhandledrejection', hideCursor);
     document.addEventListener('mouseout', (event) => {
       if (!event.relatedTarget) leavePage();
     }, { passive: true });
@@ -508,9 +522,8 @@
         if (label) label.textContent = label.hasAttribute('data-motion-short') ? (motionAllowed ? 'Motion on' : 'Motion off') : action;
         button.setAttribute('aria-pressed', String(!motionAllowed));
         button.disabled = false;
-        const description = !motionAllowed && reducedMotion.matches && explicitMotion === null ? 'Resume motion (currently reduced by your device preference)' : action;
-        button.setAttribute('aria-label', description);
-        button.title = description;
+        button.setAttribute('aria-label', action);
+        button.title = action;
       });
       if (!canAnimate()) {
         hideCursor();
@@ -531,7 +544,6 @@
         applyMotion();
       });
     });
-    listenToMedia(reducedMotion, applyMotion);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         lastMouseSample = null;

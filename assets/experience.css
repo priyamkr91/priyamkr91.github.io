@@ -231,6 +231,11 @@ html[data-motion="running"] .hero::after { animation: grid-drift 18s linear infi
 .db-node small { font-size: .625rem; letter-spacing: .07em; }
 .db-active { color: var(--signal-accent); border-color: var(--signal-accent); background: rgba(210,243,107,.04); }
 .db-active::before { border-color: var(--signal-accent); }
+.db-node.db-active { width: 116px; padding-inline: 8px; }
+.db-active .db-name { display: block; white-space: nowrap; font-size: .875rem; letter-spacing: -.035em; }
+.database-visual { gap: 10px; }
+.db-connection { flex: 1 1 0; min-width: 18px; max-width: 70px; gap: 5px; }
+.db-connection i { flex: 1 1 0; min-width: 3px; width: auto; }
 .db-connection i { background: #6a8062; }
 .db-connection i:nth-child(2) { background: var(--signal-accent); }
 .wave-visual svg { stroke: var(--signal-accent); }
@@ -362,6 +367,11 @@ html[data-motion="paused"] .header-motion-toggle { color: var(--ink); border-col
    mouse input, including mice connected to devices whose primary input is touch. */
 .pointer-effects { position: fixed; inset: 0; z-index: 2147483647; overflow: hidden; pointer-events: none; }
 .pointer-effects * { pointer-events: none!important; }
+html.custom-cursor-active,
+html.custom-cursor-active *,
+html.custom-cursor-active *::before,
+html.custom-cursor-active *::after,
+html.custom-cursor-active dialog::backdrop { cursor: none!important; }
 .qa-cursor { display: none; position: fixed; top: 0; left: 0; z-index: 3; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity .16s; will-change: transform; --cursor-size: 1; }
 html.has-mouse-pointer .qa-cursor { display: block; }
 .qa-cursor.is-visible { opacity: 1; }
